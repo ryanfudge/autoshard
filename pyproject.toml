@@ -1,0 +1,15 @@
+[project]
+name = "autoshard"
+version = "0.1.0"
+description = "Analytical sharding planner for training world models (video DiTs) in JAX on H100 clusters"
+readme = "README.md"
+authors = [{ name = "Ryan Fudge", email = "ryandfudge@gmail.com" }]
+requires-python = ">=3.12"
+dependencies = ["jax>=0.6", "numpy"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.12.0"]
+build-backend = "uv_build"
