@@ -1,5 +1,3 @@
-"""Turn a ParallelConfig into a JAX mesh, PartitionSpecs and a remat policy."""
-
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -9,45 +7,56 @@ import numpy as np
 from jax.sharding import Mesh
 from jax.sharding import PartitionSpec as P
 
-from .cost import AXES, Estimate
-from .spec import ParallelConfig
+from .cost import Estimate
+from .spec import AXES, ParallelConfig
+
+PARAM_AXES = {
+    "col": ("fsdp", "tp"),
+    "row": ("tp", "fsdp"),
+    "col_bias": ("tp",),
+    "vec": ("fsdp",),
+    "rep": (),
+}
 
 
 def make_mesh(cfg: ParallelConfig, devices=None) -> Mesh:
-    """Devices are laid out (dp, fsdp, cp, tp) with tp fastest, so tp/cp groups stay intra-node
-    as long as jax.devices() enumerates node-contiguously (it does for one process per GPU)."""
     devices = list(jax.devices() if devices is None else devices)
-    assert len(devices) == cfg.devices, f"{len(devices)} devices for mesh {cfg.mesh_shape}"
+    if len(devices) != cfg.devices:
+        raise ValueError(f"{len(devices)} devices for mesh {cfg.mesh_shape}")
     return Mesh(np.array(devices).reshape(cfg.mesh_shape), AXES)
 
 
-# Weight matrices are [in, out]. "col" layers (qkv, mlp_up, adaln) shard `out` over tp;
-# "row" layers (out_proj, mlp_down) shard `in` over tp. fsdp shards the other dim.
-# `stacked=True` adds a leading layer axis (params stacked for lax.scan).
+def param_spec(rank: int, kind: str, stacked: bool = False) -> P:
+    axes = PARAM_AXES[kind]
+    if rank < len(axes):
+        raise ValueError(f"rank {rank} is too small for {kind} sharding")
+    dimensions = [None] * rank
+    if axes:
+        dimensions[-1] = axes[-1]
+        if len(axes) == 2:
+            dimensions[0] = axes[0]
+    return P(*((None,) if stacked else ()), *dimensions)
+
+
 def param_specs(stacked: bool = True) -> dict[str, P]:
-    lead = (None,) if stacked else ()
-    return {
-        "col": P(*lead, "fsdp", "tp"),
-        "row": P(*lead, "tp", "fsdp"),
-        "col_bias": P(*lead, "tp"),
-        "vec": P(*lead, "fsdp"),
-        "rep": P(*lead),
-    }
+    return {kind: param_spec(len(axes), kind, stacked) for kind, axes in PARAM_AXES.items()}
 
 
 def act_spec(cfg: ParallelConfig) -> P:
-    """Residual stream [B, T, HW, hidden]: batch over (dp, fsdp), one grid axis over cp."""
     seq = ("cp", None) if cfg.cp_axis == "time" else (None, "cp")
     return P(("dp", "fsdp"), *seq, None)
 
 
 def remat_policy(remat: str):
-    """Map the cost model's remat kinds onto jax.checkpoint policies (None = no remat)."""
-    if remat == "none":
-        return None
-    if remat == "dots":
-        return jax.checkpoint_policies.dots_saveable
-    return jax.checkpoint_policies.nothing_saveable
+    policies = {
+        "none": None,
+        "dots": jax.checkpoint_policies.dots_saveable,
+        "full": jax.checkpoint_policies.nothing_saveable,
+    }
+    try:
+        return policies[remat]
+    except KeyError as error:
+        raise ValueError(f"unknown remat policy: {remat}") from error
 
 
 def plan_json(est: Estimate) -> dict:

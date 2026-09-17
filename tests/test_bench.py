@@ -1,14 +1,8 @@
-"""Sharded configs must compute the same loss as plain data parallel (8 simulated CPU devices).
-
-Configs are grouped by data-parallel degree (dp*fsdp) because that fixes how the global batch is
-split into microbatches, and therefore which random samples are drawn.
-"""
-
 import jax
 import jax.numpy as jnp
 import pytest
 
-from autoshard.bench import run
+from autoshard.bench import run, setup
 from autoshard.presets import MODELS
 from autoshard.spec import ParallelConfig, TrainSpec
 
@@ -63,3 +57,14 @@ def test_data_parallel_2(cfg):
 def test_grad_accumulation_runs():
     ls = losses(ParallelConfig(dp=2, fsdp=2, cp=2, micro_batch=1), batch=16)
     assert len(ls) == 2 and all(jnp.isfinite(l) for l in ls)
+
+
+@pytest.mark.parametrize("steps,warmup", [(0, 0), (1, -1)])
+def test_invalid_timing_arguments(steps, warmup):
+    with pytest.raises(ValueError, match="steps must be positive"):
+        run(TINY, ParallelConfig(dp=8), TrainSpec(8, 8), steps=steps, warmup=warmup)
+
+
+def test_invalid_mesh_rejected_before_setup():
+    with pytest.raises(ValueError, match="devices"):
+        setup(TINY, ParallelConfig(dp=4), TrainSpec(8, 8))
