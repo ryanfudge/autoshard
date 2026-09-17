@@ -2,7 +2,7 @@
 
 Analytical sharding planner for training world models (video DiTs) in JAX on H100 clusters.
 
-Given a model spec, a GPU count and a global batch, it enumerates every valid
+Given a model spec, a GPU count and a global batch, it enumerates supported
 `(dp, fsdp, cp, tp, micro-batch, remat)` combination, estimates step time and per-GPU memory
 with a roofline + alpha-beta cost model, and ranks the feasible ones. A reference JAX training
 step consumes the same config so predictions can be checked against real hardware.
@@ -43,9 +43,9 @@ Axes `(dp, fsdp, cp, tp)`, tp innermost so tp/cp groups stay inside a node.
 | `dp` | nothing (replicas) | one grad all-reduce per step |
 | `fsdp` | params, grads, Adam state | 2 param all-gathers + 1 grad reduce-scatter |
 | `cp` | sequence, along `time` or `space` | K/V all-gather for each non-local attention |
-| `tp` | heads, MLP columns | 4 activation all-reduces (Megatron, no sequence parallel) |
+| `tp` | heads, MLP columns | 2 activation all-reduces per attention/MLP sub-block |
 
-`remat`: `none` saves everything, `dots` keeps matmul/attention outputs (`dots_saveable`),
+`remat`: `none` uses no checkpointing, `dots` uses JAX's `dots_saveable` policy,
 `full` keeps only block inputs.
 
 ## Model spec
@@ -64,8 +64,8 @@ Presets in `presets.py`; or pass a JSON file with the `ModelSpec` fields:
 
 All hardware constants live in `HardwareSpec` (`spec.py`): achievable GEMM / attention
 efficiency, NCCL bus bandwidths, latencies, overlap fractions, memory reserve. They are the
-knobs to tune when `bench.py` disagrees with `plan`. Absolute step times are expected to be
-within ~20-30%; the ranking is what matters.
+knobs to tune when `bench.py` disagrees with `plan`. Validate both the step-time estimates
+and configuration rankings against measurements on your hardware.
 
 ## Not in the MVP
 
@@ -76,10 +76,15 @@ batches, data-loader modeling, multi-host launch scripts.
 
 ```
 src/autoshard/spec.py       ModelSpec, HardwareSpec (H100 preset), TrainSpec, ParallelConfig
+src/autoshard/config.py     preset/JSON loading and config parsing
 src/autoshard/cost.py       step time + memory model
 src/autoshard/search.py     enumerate + rank
 src/autoshard/jax_plan.py   mesh, PartitionSpecs, remat policy, plan JSON
-src/autoshard/bench.py      reference DiT train step (GSPMD only) + timing
+src/autoshard/model.py      reference DiT parameters and forward pass
+src/autoshard/bench.py      training step, gradient accumulation, and timing
 src/autoshard/cli.py        autoshard plan / estimate
 tests/                      cost/search unit tests; sharded-vs-dp loss equivalence on 8 CPU devices
 ```
+
+Run the tests with `uv sync --extra dev` and `uv run pytest`. The benchmark tests use
+eight simulated CPU devices; these check correctness, not H100 performance.
