@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from autoshard.cost import attn_is_local, block_flops_per_token, estimate, validate
@@ -21,7 +23,7 @@ def test_attention_flops_by_kind():
     m = ModelSpec(attn="full", **base)
     assert full[1] == 4 * 512 * m.tokens
     assert spatial[1] == 4 * 512 * 64 and temporal[1] == 4 * 512 * 8
-    assert full[0] == spatial[0] == temporal[0]  # projections + mlp identical
+    assert full[0] == spatial[0] == temporal[0]
     assert full[0] == 8 * 512**2 + 4 * 512 * 2048
 
 
@@ -34,8 +36,8 @@ def test_validate_reasons():
     m, tr = MODELS["wan-1.3b"], TrainSpec(gpus=8, global_batch=8)
     assert validate(m, tr, ParallelConfig(dp=8)) == ""
     assert "devices" in validate(m, tr, ParallelConfig(dp=4))
-    assert "tp=" in validate(m, tr, ParallelConfig(dp=1, tp=8))  # 12 heads
-    assert "cp=" in validate(m, tr, ParallelConfig(dp=1, cp=8, cp_axis="time"))  # T=21
+    assert "tp=" in validate(m, tr, ParallelConfig(dp=1, tp=8))
+    assert "cp=" in validate(m, tr, ParallelConfig(dp=1, cp=8, cp_axis="time"))
     assert "global_batch" in validate(m, tr, ParallelConfig(dp=8, micro_batch=2))
 
 
@@ -48,16 +50,16 @@ def test_memory_scaling():
     assert c.mem_gb["params_state"] == pytest.approx(a.mem_gb["params_state"] / 8)
     full = estimate(m, HW, tr, ParallelConfig(dp=8, remat="full"))
     assert full.mem_gb["activations"] < a.mem_gb["activations"] / 5
-    assert full.compute_s > a.compute_s  # recompute costs a forward
+    assert full.compute_s > a.compute_s
 
 
 def test_comm_locality_and_axes():
-    m = MODELS["latte-1b"]  # factorized: spatial + temporal
+    m = MODELS["latte-1b"]
     tr = TrainSpec(gpus=8, global_batch=8)
     t = estimate(m, HW, tr, ParallelConfig(dp=2, cp=4, cp_axis="time"))
     s = estimate(m, HW, tr, ParallelConfig(dp=2, cp=4, cp_axis="space"))
     assert t.comm_s["cp"] > 0 and s.comm_s["cp"] > 0
-    only_spatial = ModelSpec(**{**m.__dict__, "attn": "spatial"})
+    only_spatial = replace(m, attn="spatial")
     assert estimate(only_spatial, HW, tr, ParallelConfig(dp=2, cp=4, cp_axis="time")).comm_s["cp"] == 0
     assert estimate(only_spatial, HW, tr, ParallelConfig(dp=2, cp=4, cp_axis="space")).comm_s["cp"] > 0
 
@@ -75,5 +77,8 @@ def test_infeasible_reports_memory():
 
 
 def test_mfu_sane():
-    e = estimate(MODELS["wan-1.3b"], HW, TrainSpec(gpus=8, global_batch=8), ParallelConfig(fsdp=4, cp=2, cp_axis="space", remat="dots"))
+    e = estimate(
+        MODELS["wan-1.3b"], HW, TrainSpec(gpus=8, global_batch=8),
+        ParallelConfig(fsdp=4, cp=2, cp_axis="space", remat="dots"),
+    )
     assert 0.2 < e.mfu < 0.7
